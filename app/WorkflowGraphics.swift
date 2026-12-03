@@ -1,5 +1,41 @@
 import SwiftUI
 
+/// Root nodes are solid. Each elbow leads from the underlying PR to a dependent PR.
+struct StackRail: View {
+    let position: RepoActivity.StackPosition
+
+    var body: some View {
+        Canvas { ctx, size in
+            let x = size.width - 5
+            let y = size.height / 2
+            var rail = Path()
+            for column in position.throughColumns {
+                let lane = CGFloat(column * 10 + 5)
+                rail.move(to: CGPoint(x: lane, y: 0))
+                rail.addLine(to: CGPoint(x: lane, y: size.height))
+            }
+            if position.depth > 0 {
+                rail.move(to: CGPoint(x: x - 10, y: 0))
+                rail.addLine(to: CGPoint(x: x - 10, y: y))
+                rail.addLine(to: CGPoint(x: x, y: y))
+                if !position.isLast {
+                    rail.move(to: CGPoint(x: x - 10, y: y))
+                    rail.addLine(to: CGPoint(x: x - 10, y: size.height))
+                }
+            }
+            if position.hasChildren {
+                rail.move(to: CGPoint(x: x, y: y))
+                rail.addLine(to: CGPoint(x: x, y: size.height))
+            }
+            ctx.stroke(rail, with: .color(Theme.muted), lineWidth: 1)
+            let node = Path(ellipseIn: CGRect(x: x - 3, y: y - 3, width: 6, height: 6))
+            ctx.fill(node, with: .color(position.depth == 0 ? Theme.ink : Theme.surface))
+            ctx.stroke(node, with: .color(Theme.ink), lineWidth: 1)
+        }.frame(width: CGFloat(min(position.depth, 4) * 10 + 10))
+         .frame(minHeight: 32).padding(.vertical, -9)
+    }
+}
+
 enum WorkflowMark {
     case branch, pull, merge, tick, clock, block, change, note, minus, unknown
 

@@ -1,8 +1,16 @@
 import Foundation
 
+extension Pull {
+    func hasLocalHead(in fullName: String) -> Bool {
+        head.repo?.full_name.caseInsensitiveCompare(fullName) == .orderedSame
+    }
+}
+
 struct RepoActivity {
     let branches: [BranchInfo]
-    let pulls: [Pull]
+    var pulls: [Pull]
+    var landedTips = Set<String>()
+    var historyWarning: String?
 
     func recent(at now: Date = Date()) -> [BranchInfo] {
         let clock = ISO8601DateFormatter()
@@ -13,32 +21,73 @@ struct RepoActivity {
         }
     }
 
-    enum MainQueueItem: Identifiable {
+    struct StackPosition {
+        let depth: Int
+        let parent: Int?
+        let hasChildren: Bool
+        let isLast: Bool
+        let throughColumns: [Int]
+    }
+
+    enum QueueItem: Identifiable {
         case openHeader(Int), branchHeader(Int)
-        case work(head: String, pull: Pull?, committed: String?)
+        case work(id: String, head: String, pull: Pull?, committed: String?, stack: StackPosition?)
 
         var id: String {
             switch self {
             case .openHeader: return "section:open"
             case .branchHeader: return "section:branches"
-            case let .work(head, _, _): return "head:" + head
+            case let .work(id, _, _, _, _): return id
             }
         }
     }
 
-    func mainQueue(fullName: String, at now: Date = Date()) -> [MainQueueItem] {
+    func unrepresentedBranches(fullName: String, at now: Date = Date()) -> [BranchInfo] {
+        let heads = Set(pulls.filter { $0.hasLocalHead(in: fullName) }.compactMap { $0.head.ref })
+        return recent(at: now).filter {
+            !["main", "prod"].contains($0.name) && !heads.contains($0.name) && !landedTips.contains($0.target.oid)
+        }
+    }
+
+    func queue(fullName: String, at now: Date = Date()) -> [QueueItem] {
         let open = pulls.filter {
-            $0.base?.ref == "main" && $0.head.ref != nil &&
-                $0.head.repo?.full_name.caseInsensitiveCompare(fullName) == .orderedSame
+            $0.head.ref != nil && $0.base?.ref != nil &&
+                !($0.hasLocalHead(in: fullName) && $0.head.ref == "main" && $0.base?.ref == "prod")
         }
-        let heads = Set(open.compactMap { $0.head.ref })
-        let candidates = recent(at: now).filter { !["main", "prod"].contains($0.name) && !heads.contains($0.name) }
-        var rows: [MainQueueItem] = [.openHeader(open.count)]
+        let byHead = Dictionary(grouping: open.filter { $0.hasLocalHead(in: fullName) }, by: { $0.head.ref! })
+        var children = [Int: [Pull]]()
+        var roots = [Pull]()
         for pull in open {
-            if let head = pull.head.ref { rows.append(.work(head: head, pull: pull, committed: nil)) }
+            // Multiple PRs from the same upstream branch make the parent ambiguous.
+            if let base = pull.base?.ref, !["main", "prod"].contains(base),
+               let parents = byHead[base], parents.count == 1, let parent = parents.first, parent.number != pull.number {
+                children[parent.number, default: []].append(pull)
+            } else { roots.append(pull) }
         }
+
+        var rows: [QueueItem] = [.openHeader(open.count)]
+        var visited = Set<Int>()
+        // The second pass picks up cycles. Each PR appears exactly once.
+        let stackRoots = roots.filter { children[$0.number] != nil }
+        let singles = roots.filter { children[$0.number] == nil }
+        for root in stackRoots + singles + open where !visited.contains(root.number) {
+            var pending: [(Pull, Int, Int?, Bool, [Int])] = [(root, 0, nil, true, [])]
+            while let (pull, depth, parent, isLast, through) = pending.popLast() {
+                guard visited.insert(pull.number).inserted, let head = pull.head.ref else { continue }
+                let descendants = (children[pull.number] ?? []).filter { !visited.contains($0.number) }
+                let position = StackPosition(depth: depth, parent: parent, hasChildren: !descendants.isEmpty, isLast: isLast, throughColumns: through)
+                let localMain = pull.hasLocalHead(in: fullName) && pull.base?.ref == "main"
+                let id = localMain ? "head:" + head : "pr:" + String(pull.number)
+                rows.append(.work(id: id, head: head, pull: pull, committed: nil, stack: position))
+                let nextThrough = !isLast && depth > 0 && depth <= 4 ? through + [depth - 1] : through
+                for (index, child) in descendants.enumerated().reversed() {
+                    pending.append((child, depth + 1, pull.number, index == descendants.count - 1, nextThrough))
+                }
+            }
+        }
+        let candidates = unrepresentedBranches(fullName: fullName, at: now)
         rows.append(.branchHeader(candidates.count))
-        rows += candidates.map { .work(head: $0.name, pull: nil, committed: $0.target.committedDate) }
+        rows += candidates.map { .work(id: "head:" + $0.name, head: $0.name, pull: nil, committed: $0.target.committedDate, stack: nil) }
         return rows
     }
 
@@ -169,7 +218,75 @@ extension ConnectorAPI {
     func activity(_ repo: String, _ c: Connection) async throws -> RepoActivity {
         async let branches = recentBranches(repo, c)
         async let pulls = openPulls(repo, c)
-        return try await RepoActivity(branches: branches, pulls: pulls)
+        var activity = try await RepoActivity(branches: branches, pulls: pulls)
+        let candidates = activity.unrepresentedBranches(fullName: c.scopeID + "/" + repo)
+        guard !candidates.isEmpty, let main = activity.branches.first(where: { $0.name == "main" }) else { return activity }
+        let path = try repoPath(repo, c)
+        let tips = Set(candidates.map { $0.target.oid })
+        do {
+            activity.landedTips = try await recentMergedTips(repo: repo, tips: tips, connection: c)
+        } catch {
+            try Task.checkCancellation()
+            activity.historyWarning = "Some branches could not be checked against main."
+        }
+        struct Comparison: Decodable { let ahead_by: Int }
+        for tip in tips.subtracting(activity.landedTips) {
+            try Task.checkCancellation()
+            if tip == main.target.oid { activity.landedTips.insert(tip); continue }
+            do {
+                let comparison: Comparison = try await github(path + "/compare/" + main.target.oid + "..." + tip + "?per_page=1", c)
+                if comparison.ahead_by == 0 { activity.landedTips.insert(tip) }
+            } catch {
+                try Task.checkCancellation()
+                activity.historyWarning = "Some branches could not be checked against main."
+            }
+        }
+        return activity
+    }
+
+    // Squash and rebase merges can land a branch without making its original tip an ancestor.
+    private func recentMergedTips(repo: String, tips: Set<String>, connection c: Connection) async throws -> Set<String> {
+        let query = """
+        query($org:String!, $repo:String!, $after:String) {
+          repository(owner:$org, name:$repo) {
+            pullRequests(states:MERGED, baseRefName:"main", first:100, after:$after, orderBy:{field:UPDATED_AT, direction:DESC}) {
+              nodes { headRefOid updatedAt }
+              pageInfo { hasNextPage endCursor }
+            }
+          }
+        }
+        """
+        struct Response: Decodable {
+            struct Payload: Decodable {
+                struct Repository: Decodable {
+                    struct Page: Decodable {
+                        struct Node: Decodable { let headRefOid: String; let updatedAt: Date }
+                        struct Info: Decodable { let hasNextPage: Bool; let endCursor: String? }
+                        let nodes: [Node]; let pageInfo: Info
+                    }
+                    let pullRequests: Page
+                }
+                let repository: Repository?
+            }
+            let data: Payload?
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let cutoff = Date().addingTimeInterval(-48 * 3600)
+        var vars = ["org": c.scopeID, "repo": repo]
+        var landed = Set<String>()
+        repeat {
+            try Task.checkCancellation()
+            let (data, _) = try await call(.github, "graphql", token: try await OAuthCredentials.shared.token(.github, c),
+                                            method: "POST", body: ["query": query, "variables": vars])
+            guard let page = try decoder.decode(Response.self, from: data).data?.repository?.pullRequests else {
+                throw ConnectorError("GitHub could not read merged PRs.")
+            }
+            landed.formUnion(page.nodes.map(\.headRefOid).filter(tips.contains))
+            if landed == tips || page.nodes.last.map({ $0.updatedAt < cutoff }) == true { break }
+            vars["after"] = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : nil
+        } while vars["after"] != nil
+        return landed
     }
 
     // GitHub enforces one open PR per head/base pair. Resolve an existing PR on retry or a racing create.

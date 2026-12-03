@@ -11,6 +11,7 @@ private final class Stub: URLProtocol, @unchecked Sendable {
     static var mergeState = "CLEAN"
     static var pendingReviews = 0
     static var isDraft = false
+    static var historyFixture = false
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -82,9 +83,25 @@ private final class Stub: URLProtocol, @unchecked Sendable {
             let vars = body["variables"] as! [String: String]
             precondition(vars["repo"] == "project" && vars["org"] == "demo")
             let first = vars["after"] == nil
-            let branch = ["name": first ? "old" : "new", "target": ["committedDate": first ? "2024-01-01T00:00:00Z" : "2025-02-01T00:00:00Z"]] as [String: Any]
+            if Self.historyFixture {
+                let now = ISO8601DateFormatter().string(from: Date())
+                if (body["query"] as? String)?.contains("states:MERGED") == true {
+                    let nodes = [["headRefOid": first ? "old-tip" : "squashed", "updatedAt": now]]
+                    let info: [String: Any] = ["hasNextPage": first, "endCursor": "page2"]
+                    payload = ["data": ["repository": ["pullRequests": ["nodes": nodes, "pageInfo": info]]]]
+                } else {
+                    let names = ["main", "squashed", "contained", "pushed-again", "fresh"]
+                    let refs = names.map { ["name": $0, "target": ["oid": $0, "committedDate": now]] as [String: Any] }
+                    payload = ["data": ["repository": ["refs": ["nodes": refs, "pageInfo": ["hasNextPage": false]]]]]
+                }
+                break
+            }
+            let branch = ["name": first ? "old" : "new", "target": ["oid": first ? "old-tip" : "expected", "committedDate": first ? "2024-01-01T00:00:00Z" : "2025-02-01T00:00:00Z"]] as [String: Any]
             let page: [String: Any] = ["hasNextPage": first, "endCursor": "next"]
             payload = ["data": ["repository": ["refs": ["pageInfo": page, "nodes": [branch]]]]]
+        case ("GET", "/repos/demo/project/compare/main...contained"): payload = ["ahead_by": 0]
+        case ("GET", "/repos/demo/project/compare/main...pushed-again"),
+             ("GET", "/repos/demo/project/compare/main...fresh"): payload = ["ahead_by": 2]
         case ("GET", "/repos/demo/project/pulls"): payload = Self.race && Self.created > 1 ? [pull, promotion] : [pull]
         case ("POST", "/repos/demo/project/pulls"):
             Self.created += 1
@@ -194,11 +211,33 @@ private final class Stub: URLProtocol, @unchecked Sendable {
         precondition(activity.recent(at: boundary.addingTimeInterval(1)).isEmpty)
         precondition(activity.pull(head:"new", base:"main", fullName:"another/project") == nil)
         let mixed = RepoActivity(branches: branches, pulls: [p, promotion])
-        let queue = mixed.mainQueue(fullName: "DEMO/project", at: boundary)
+        let queue = mixed.queue(fullName: "DEMO/project", at: boundary)
         precondition(queue.map(\.id) == ["section:open", "head:new", "section:branches"])
         let unmatched = RepoActivity(branches: branches, pulls: [promotion])
-        precondition(unmatched.mainQueue(fullName: "demo/project", at: boundary).map(\.id) == ["section:open", "section:branches", "head:new"])
-        precondition(mixed.mainQueue(fullName: "demo/project", at: boundary.addingTimeInterval(1)).map(\.id) == queue.map(\.id))
+        precondition(unmatched.queue(fullName: "demo/project", at: boundary).map(\.id) == ["section:open", "section:branches", "head:new"])
+        precondition(mixed.queue(fullName: "demo/project", at: boundary.addingTimeInterval(1)).map(\.id) == queue.map(\.id))
+        func pr(_ number: Int, _ head: String, _ base: String, _ owner: String = "demo/project") -> Pull {
+            Pull(number: number, title: head, head: .init(sha: head, ref: head, repo: .init(full_name: owner)),
+                 base: .init(sha: base, ref: base, repo: .init(full_name: "demo/project")))
+        }
+        let tower = [pr(13, "grandchild", "child"), pr(12, "sibling", "new"), pr(11, "child", "new"),
+                     pr(14, "new", "release", "fork/project"), p, promotion, pr(15, "unrelated", "release")]
+        let tree = RepoActivity(branches: branches, pulls: tower).queue(fullName: "demo/project", at: boundary)
+        let levels = tree.compactMap { item -> String? in
+            guard case let .work(_, _, pull?, _, pos?) = item else { return nil }
+            return "\(pull.number)/\(pos.depth)/\(pos.parent ?? 0)"
+        }
+        precondition(levels == ["3/0/0","12/1/3","11/1/3","13/2/11","14/0/0","15/0/0"])
+        precondition(Set(tree.map(\.id)).count == tree.count)
+        let cycle = RepoActivity(branches: [], pulls: [pr(1, "a", "b"), pr(2, "b", "a")])
+        precondition(cycle.queue(fullName: "demo/project").count == 4)
+        let forks = RepoActivity(branches: branches, pulls: [pr(7, "new", "release", "fork/project")])
+        precondition(forks.unrepresentedBranches(fullName: "demo/project", at: boundary).map(\.name) == ["new"])
+        Stub.historyFixture = true
+        let filtered = try await api.activity("project", github)
+        precondition(filtered.landedTips == ["squashed", "contained"] && filtered.historyWarning == nil)
+        precondition(Set(filtered.unrepresentedBranches(fullName: "demo/project").map(\.name)) == ["pushed-again", "fresh"])
+        Stub.historyFixture = false
         let link = URL(string:"https://github.com/demo/project/pull/3")!
         try await api.sendPR(link, recipient:"U123", connection:slack)
         try await api.sendPR(link, recipient:"https://app.slack.com/client/T1/D123", connection:slack)

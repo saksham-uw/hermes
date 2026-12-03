@@ -44,7 +44,7 @@ struct Pull: Decodable, Identifiable {
 }
 
 struct BranchInfo: Decodable {
-    struct Target: Decodable { let committedDate: String }
+    struct Target: Decodable { let committedDate: String; let oid: String }
     let name: String
     let target: Target
 }
@@ -199,7 +199,7 @@ struct ConnectorAPI {
         let query = """
         query($org:String!, $repo:String!, $after:String) {
           repository(owner:$org,name:$repo) { refs(refPrefix:"refs/heads/",first:100,after:$after) {
-            nodes { name target { ... on Commit { committedDate } } } pageInfo { hasNextPage endCursor }
+            nodes { name target { ... on Commit { committedDate oid } } } pageInfo { hasNextPage endCursor }
           } }
         }
         """

@@ -69,11 +69,14 @@ struct RepositoryWorkspace: View {
     private var actionRevision = 0
 
     func remember(_ value: Pull?, replacing number: Int) {
-        guard let previous = activity else { return }
+        guard var snapshot = activity else { return }
         actionRevision += 1
-        var pulls = previous.pulls.filter { $0.number != number }
-        if let value { pulls.insert(value, at: 0) }
-        activity = RepoActivity(branches: previous.branches, pulls: pulls)
+        if value == nil, let merged = snapshot.pulls.first(where: { $0.number == number }), merged.base?.ref == "main" {
+            snapshot.landedTips.insert(merged.head.sha)
+        }
+        snapshot.pulls.removeAll { $0.number == number }
+        if let value { snapshot.pulls.insert(value, at: 0) }
+        activity = snapshot
     }
 
     func load(_ repo: String, _ c: Connection, revision: Int? = nil) async {
@@ -229,16 +232,17 @@ private struct RepoDetail: View {
                 switch section {
                 case .branches:
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(data.mainQueue(fullName: github.scopeID + "/" + repo)) { item in
+                        ForEach(data.queue(fullName: github.scopeID + "/" + repo)) { item in
                             switch item {
                             case let .openHeader(count):
-                                queueHeading("Open PRs", count: count, caption: "into main")
+                                queueHeading("Open PRs", count: count, caption: "")
                                 if count > 0 { CheckPatternKey().padding(.bottom, 9) }
                             case let .branchHeader(count):
-                                queueHeading("Branches without a PR", count: count, caption: "48h · into main")
+                                queueHeading("Branches without a PR", count: count, caption: "Last 48h")
                                     .padding(.top, 14)
-                            case let .work(head, pull, committed):
-                                row(head, pull: pull, committed: committed, data: data)
+                                if let warning = data.historyWarning { Text(warning).foregroundColor(Theme.muted) }
+                            case let .work(id, head, pull, committed, stack):
+                                row(head, id: id, pull: pull, committed: committed, stack: stack, data: data)
                             }
                         }
                     }
@@ -258,7 +262,7 @@ private struct RepoDetail: View {
                             CheckPatternKey()
                             statusLine(pull, expanded: false)
                         }
-                        lane("main", "prod", data)
+                        lane("main", "prod", data, pull: data.pull(head: "main", base: "prod", fullName: github.scopeID + "/" + repo))
                     } else { Text("Promotion requires main and prod branches.") }
                     Hairline()
                     actionButton(showImages ? "Hide image details" : "Image details") { showImages.toggle() }
@@ -296,19 +300,24 @@ private struct RepoDetail: View {
         }.padding(.vertical, 8).accessibilityElement(children: .combine)
     }
 
-    private func row(_ name: String, pull: Pull?, committed: String?, data: RepoActivity) -> some View {
-        let active = expanded == name
-        let toggle = { if !state.busy { expanded = active ? nil : name } }
+    private func row(_ name: String, id: String, pull: Pull?, committed: String?, stack: RepoActivity.StackPosition?, data: RepoActivity) -> some View {
+        let child = stack?.parent != nil
+        let active = expanded == id
+        let toggle = { if !state.busy { expanded = active ? nil : id } }
         return VStack(alignment: .leading, spacing: 0) {
             Hairline()
             ZStack {
                 Button(action: toggle) { Color.clear.contentShape(Rectangle()) }
                     .buttonStyle(.plain).accessibilityLabel((active ? "Collapse " : "Expand ") + (pull?.title ?? name))
                 HStack(spacing: 10) {
+                    if let stack, stack.depth > 0 || stack.hasChildren {
+                        StackRail(position: stack)
+                            .accessibilityHidden(true).allowsHitTesting(false)
+                    }
                     (pull == nil ? WorkflowMark.branch : .pull).icon(18)
                         .frame(width: 30, height: 30)
-                        .foregroundColor(pull == nil ? Theme.muted : Theme.canvas)
-                        .background(pull == nil ? Theme.canvas : Theme.ink)
+                        .foregroundColor(pull == nil || child ? Theme.muted : Theme.canvas)
+                        .background(pull == nil || child ? Theme.canvas : Theme.ink)
                         .overlay(Rectangle().strokeBorder(Theme.rule)).allowsHitTesting(false)
                     let layout = wideRows && !active ? AnyLayout(HStackLayout(spacing: 10)) :
                         AnyLayout(VStackLayout(alignment: .leading, spacing: 7))
@@ -317,7 +326,12 @@ private struct RepoDetail: View {
                             CopyText(pull?.title ?? name, size: pull == nil ? 13 : 15,
                                      face: pull == nil ? "GeistMono-Regular" : "Archivo-SemiBold", activate: toggle)
                             if let pull {
-                                CopyText("#\(pull.number) · " + name, size: 11, face: "GeistMono-Regular", muted: true, activate: toggle)
+                                let source = pull.hasLocalHead(in: github.scopeID + "/" + repo) ? name :
+                                    (pull.head.repo?.full_name ?? "fork") + ":" + name
+                                let target = pull.base?.ref ?? ""
+                                let parent = stack?.parent.map { "  ·  on #\($0)" } ?? ""
+                                CopyText("#\(pull.number) · " + source + " → " + target + parent,
+                                         size: 11, face: "GeistMono-Regular", muted: true, activate: toggle)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         if let pull { statusLine(pull, expanded: active) }
@@ -332,15 +346,15 @@ private struct RepoDetail: View {
                      .rotationEffect(.degrees(active ? 90 : 0)).allowsHitTesting(false)
                 }.padding(.horizontal, 12).padding(.vertical, 9)
             }.modifier(ControlHover()).disabled(state.busy)
-            if active { lane(name, "main", data).id(name) }
-        }.background(active || pull != nil ? Theme.surface : Color.clear)
+            if active { lane(name, pull?.base?.ref ?? "main", data, pull: pull).id(id) }
+        }.background(active || (pull != nil && !child) ? Theme.surface : Color.clear)
     }
 
     private func statusLine(_ pull: Pull, expanded: Bool) -> some View {
         PullStatusLine(repo: repo, github: github, pull: pull, api: state.api, expanded: expanded) { action in
             merge(pull, action: action)
         }.disabled(state.busy)
-            .id("\(pull.number)/\(pull.head.sha)/\(revision)/\(state.reviewRevisions[pull.number, default: 0])")
+            .id("\(pull.number)/\(pull.head.sha)/\(pull.base?.ref ?? "")/\(revision)/\(state.reviewRevisions[pull.number, default: 0])")
     }
 
     private func merge(_ pull: Pull, action: MergeAction) {
@@ -353,13 +367,16 @@ private struct RepoDetail: View {
                 revision += 1
             }
             do {
+                async let readiness = state.api.pullReadiness(repo: repo, pull: pull, connection: github)
                 if action == .ready {
-                    async let readiness = state.api.pullReadiness(repo: repo, pull: pull, connection: github)
                     async let checks = state.api.checks(repo: repo, pull: pull, connection: github)
                     let (current, results) = try await (readiness, checks)
                     guard current.readyForPrimaryMerge(checks: results) else {
                         throw ConnectorError("PR status changed. Check the latest review and CI results.")
                     }
+                } else {
+                    // A stacked PR may have been retargeted since its confirmation was displayed.
+                    _ = try await readiness
                 }
                 try await state.api.merge(repo: repo, pull: pull, method: "merge", connection: github)
                 state.remember(nil, replacing: pull.number)
@@ -371,9 +388,9 @@ private struct RepoDetail: View {
         }
     }
 
-    private func lane(_ head: String, _ base: String, _ data: RepoActivity) -> some View {
+    private func lane(_ head: String, _ base: String, _ data: RepoActivity, pull: Pull?) -> some View {
         BranchWorkflow(repo: repo, head: head, base: base, github: github, slack: slack, state: state,
-                       pull: data.pull(head: head, base: base, fullName: github.scopeID + "/" + repo),
+                       pull: pull,
                        hasBase: data.branches.contains { $0.name == base } && (base != "prod" || ahead != 0),
                        settings: { settings(.workflow) })
     }
@@ -405,7 +422,7 @@ private struct BranchWorkflow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let pull, base == "prod" {
+            if let pull, head == "main" && base == "prod" && pull.hasLocalHead(in: github.scopeID + "/" + repo) {
                 HStack {
                     CopyText("#\(pull.number)  " + pull.title, size: 15, face: "Archivo-SemiBold")
                     Spacer()
@@ -452,7 +469,7 @@ private struct BranchWorkflow: View {
                     }
                 }.help("Send this PR link to " + recipient)
             }
-            if base == "main" {
+            if !(head == "main" && base == "prod" && pull.hasLocalHead(in: github.scopeID + "/" + repo)) {
                 actionButton("GitHub ↗") { NSWorkspace.shared.open(url(pull)) }
             }
             actionButton("Options") { editing.toggle() }
