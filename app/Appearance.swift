@@ -85,7 +85,16 @@ struct TabStyle: ButtonStyle {
 
 private enum MainTab: String, CaseIterable {
     case workspace = "Workspace"
+    case access = "Access"
     case settings = "Settings"
+
+    var shortcut: KeyEquivalent {
+        switch self {
+        case .workspace: return "1"
+        case .access: return "2"
+        case .settings: return ","
+        }
+    }
 }
 
 struct HermesWindow: View {
@@ -101,14 +110,14 @@ struct HermesWindow: View {
         ZStack {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
-                    Text("HERMES").font(Theme.display(22)).tracking(-0.8)
+                    Text("HERMES").font(Theme.display(22)).tracking(-0.8).fixedSize()
                     Rectangle().fill(Theme.rule).frame(width: 1, height: 24)
                     HStack(spacing: 0) {
                         ForEach(MainTab.allCases, id: \.self) { item in
                             Button { tab = item } label: { LabelText(text: item.rawValue, bold: true) }
                                 .buttonStyle(TabStyle(selected: tab == item))
                                 .accessibilityAddTraits(tab == item ? .isSelected : [])
-                                .keyboardShortcut(item == .workspace ? "1" : ",", modifiers: .command)
+                                .keyboardShortcut(item.shortcut, modifiers: .command)
                         }
                     }.fixedSize()
                     DragSurface().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -121,6 +130,8 @@ struct HermesWindow: View {
                     RepositoryWorkspace(showGrid: showGrid) { destination in
                         section = destination; tab = .settings
                     }
+                case .access:
+                    AccessPage { section = .access; tab = .settings }
                 case .settings:
                     SettingsPage(section: $section, showGrid: $showGrid, updates: updatePreferences, version: version, check: check)
                 }

@@ -53,7 +53,7 @@ private final class Hermes: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         let content = NSHostingView(rootView: HermesWindow(updatePreferences: UpdatePreferences(updater), updates: driver, version: version, check: check))
         content.sizingOptions = []
         window.contentView = content
-        window.contentMinSize = NSSize(width: 500, height: 320)
+        window.contentMinSize = NSSize(width: 660, height: 320)
         window.center()
         window.makeKeyAndOrderFront(nil)
         driver.window = window

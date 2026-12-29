@@ -2,6 +2,10 @@
 
 HERMES is a macOS workspace for the repositories you select in Settings → Connectors. Repository cards show recent branch activity, open PRs and production image tags. Open a card to prepare a branch → main or main → prod PR, request review, inspect checks or send its link in a Slack direct message. Download the universal build for macOS 13 and later from [the HERMES download page](https://hermes-mac-saksham.vercel.app). Unzip it and move HERMES.app into Applications before opening it. The first release is ad-hoc signed. If Gatekeeper blocks it, use **System Settings → Privacy & Security → Open Anyway** after attempting to open the app.
 
+## Access
+
+The Access tab lists the named IP rules on your test and production EC2 servers. **Add my IP** opens the server's ports to this Mac's public IPv4 address. The cross on a row removes every rule with that name on those ports, whatever its address, and **Undo** puts them back. HERMES uses the AWS CLI and its default credentials on this Mac. Set each server's EC2 Name tag, ports and region in Settings → Access.
+
 ## Updates and releases
 
 The [ArtCraft Launcher](https://github.com/storytold/craft-launcher) publishes platform packages through GitHub Releases and offers to update and restart itself. HERMES uses the same release model with [Sparkle](https://sparkle-project.org/documentation/publishing/) for installation on macOS. It checks its feed automatically and offers a manual **Check for Updates…** command. Installing an available update relaunches HERMES.

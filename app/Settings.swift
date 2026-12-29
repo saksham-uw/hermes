@@ -21,6 +21,7 @@ enum SettingsSection: String, CaseIterable {
     case appearance = "Appearance"
     case connectors = "Connectors"
     case workflow = "Workflow defaults"
+    case access = "Access"
     case updates = "Updates"
 }
 
@@ -98,6 +99,8 @@ struct SettingsPage: View {
                         ConnectorsPage()
                     case .workflow:
                         WorkflowDefaultsPage()
+                    case .access:
+                        AccessSettings()
                     case .updates:
                         preference("Automatic update checks", "Check for new releases when HERMES opens and hourly while it’s running.",
                                    enabled: Binding(get: { updates.automaticChecks }, set: updates.setAutomaticChecks))
@@ -147,6 +150,11 @@ private struct SettingsGlyph: View {
                     line(2, y, x - 2, y); line(x + 2, y, 14, y)
                     path.addEllipse(in: CGRect(x: x - 1.5, y: y - 1.5, width: 3, height: 3))
                 }
+            case .access:
+                path.addRoundedRect(in: CGRect(x: 3, y: 7, width: 10, height: 7), cornerSize: CGSize(width: 1.5, height: 1.5))
+                line(5.5, 7, 5.5, 4.8)
+                path.addArc(center: CGPoint(x: 8, y: 4.8), radius: 2.5, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
+                line(10.5, 4.8, 10.5, 7)
             case .updates:
                 path.addArc(center: CGPoint(x: 8, y: 8), radius: 5.5, startAngle: .degrees(-45), endAngle: .degrees(255), clockwise: false)
                 line(12.4, 1.7, 12.4, 5.2); line(12.4, 5.2, 8.9, 5.2)
